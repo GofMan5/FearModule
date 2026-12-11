@@ -146,6 +146,65 @@ def test_command_cooldown_skips_rapid_other_user_calls() -> None:
     asyncio.run(exercise())
 
 
+def test_cooldown_bounded_lru_and_callback_chat_fallback() -> None:
+    from fearModule.command import _MAX_COOLDOWN_CHATS
+
+    cmd = Command.user("roll2", "Roll")
+    calls = 0
+
+    @cmd.on_message(cooldown=60.0)
+    async def on_msg(client, message) -> None:
+        nonlocal calls
+        calls += 1
+
+    cb = cmd.handlers[0].callback
+
+    async def exercise() -> None:
+        for cid in range(1, _MAX_COOLDOWN_CHATS + 5):
+            msg = SimpleNamespace(chat=SimpleNamespace(id=cid))
+            await cb(None, msg)
+        assert calls == _MAX_COOLDOWN_CHATS + 4
+
+        # Oldest chat (id=1) was evicted at capacity, so triggering it again succeeds,
+        # while the most recent chat (id=_MAX_COOLDOWN_CHATS + 4) is still on cooldown.
+        msg_recent = SimpleNamespace(chat=SimpleNamespace(id=_MAX_COOLDOWN_CHATS + 4))
+        await cb(None, msg_recent)
+        assert calls == _MAX_COOLDOWN_CHATS + 4
+
+        msg_evicted = SimpleNamespace(chat=SimpleNamespace(id=1))
+        await cb(None, msg_evicted)
+        assert calls == _MAX_COOLDOWN_CHATS + 5
+
+        # Fallback chat resolution works for update.message.chat shapes too.
+        query_calls = 0
+
+        async def on_query(client, query) -> None:
+            nonlocal query_calls
+            query_calls += 1
+
+        wrapped = Command._wrap_cooldown(on_query, 60.0)
+        q = SimpleNamespace(message=SimpleNamespace(chat=SimpleNamespace(id=999)))
+        await wrapped(None, q)
+        await wrapped(None, q)
+        assert query_calls == 1
+
+    asyncio.run(exercise())
+
+
+def test_subcommand_conflicting_group_raises() -> None:
+    cmd = Command.user("cfg", "Config")
+
+    @cmd.subcommand("get", group=2)
+    async def on_get(client, message) -> None:
+        return None
+
+    with pytest.raises(ValueError, match="conflicts with existing router group"):
+
+        @cmd.subcommand("set", group=3)
+        async def on_set(client, message) -> None:
+            return None
+
+
 def test_user_command_rejects_bot_and_business_handlers() -> None:
     user_cmd = Command("bad", ".", "Bad", ClientType.USER)
 
